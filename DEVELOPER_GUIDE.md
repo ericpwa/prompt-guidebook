@@ -24,7 +24,7 @@
 ```mermaid
 flowchart TD
     User["外部使用者 (瀏覽器)"] --> App["Streamlit Community Cloud\n(免費託管 前端+後端)"]
-    App --> Gemini["Google AI Studio API\n(Gemini 2.5 / 3.5 / 1.5 引擎)"]
+    App --> Gemini["Google AI Studio API\n(Gemini 3.8 / 3.5 / 3.6 + 動態模型探索)"]
     App -. "可選會員功能" .-> Supabase["Supabase Cloud Database\n(會員註冊 + 歷史備份)"]
     GitHub["GitHub Repository\n(代碼託管與自動佈署)"] -->|Git Push 自動觸發| App
 ```
@@ -66,9 +66,9 @@ flowchart TD
 - 檔名輸入：`requirements.txt`
 - 貼上以下內容：
 ```text
-streamlit
-google-generativeai
-supabase
+streamlit>=1.37.0
+google-genai>=1.0.0
+supabase>=2.0.0
 ```
 - 點擊右上角綠色按鈕 **「Commit changes...」** 送出。
 
@@ -81,7 +81,7 @@ supabase
 - 點擊右上角綠色按鈕 **「Commit changes...」** 送出。
 
 > [!TIP]
-> 2.0 版本的 `app.py` 內建了 **四層級聯降級（Cascade Fallback）** 與 **強健型 JSON 容錯解析**，你不需要安裝複雜的環境，代碼本身已經自帶所有防禦盾牌！
+> 2.0 正式強化版的 `app.py` 採用官方 `google-genai` 獨立請求隔離架構，並內建 **雙層防線（靜態現役級聯備援 ＋ BYOK 動態模型探索）** 與 **強健型 JSON 容錯解析**，絕不因多使用者競態或模型下線而中斷！
 
 ---
 
@@ -164,12 +164,12 @@ SUPABASE_KEY = "你的anon_public_key"
 ## 常見問題與除錯指南 (FAQ)
 
 ### Q1：為什麼外部使用者以前會遇到 404 錯誤？
-- **原因**：舊版本選單中有已除役的舊模型（如 `gemini-2.0-flash-lite`）。
-- **2.0 解決方案**：2.0 版全面導入 `call_gemini_with_cascade` 四層回退鏈，就算選中的模型故障，系統會自動在背景切換至 `gemini-2.5-flash`，外部使用者絕對不會再被 404 中斷。
+- **原因**：舊版本選單中有已除役的舊模型（如 `gemini-1.5-flash`、`gemini-2.0-flash-lite`），或未做多使用者金鑰隔離。
+- **2.0 解決方案**：2.0 版全面升級 `google-genai` 並導入雙層防線：`call_gemini_with_cascade` 先依序切換現役模型（`gemini-3.8-flash` / `gemini-3.5-flash-lite` / `gemini-3.6-flash` / `gemini-flash-latest`），若仍受限則透過使用者的 BYOK Key 動態探索 Google AI Studio 當下可用模型重試，徹底杜絕 404 中斷。
 
-### Q2：使用者的 API Key 複製時常常帶有空格怎麼辦？
-- **2.0 解決方案**：代碼內建 `api_key = raw_api_key.strip()`，自動清洗頭尾空格與換行字元。
+### Q2：使用者的 API Key 複製時常常帶有空格或引號怎麼辦？
+- **2.0 解決方案**：代碼內建 `sanitize_api_key()`，自動清除頭尾/夾雜的空白、換行、全形空格、零寬字元與引號，且每次請求建立獨立 `genai.Client`，絕不發生跨使用者互相覆寫。
 
 ### Q3：部署時出現 ModuleNotFoundError？
 - **原因**：`requirements.txt` 檔案漏掉或拼錯。
-- **解決方案**：請確認 `requirements.txt` 與 `app.py` 位於 GitHub 倉庫的最根目錄，並包含 `streamlit`、`google-generativeai`、`supabase`。
+- **解決方案**：請確認 `requirements.txt` 與 `app.py` 位於 GitHub 倉庫的最根目錄，並包含 `streamlit>=1.37.0`、`google-genai>=1.0.0`、`supabase>=2.0.0`。

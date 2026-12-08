@@ -1,119 +1,65 @@
-import streamlit as st
-import google.generativeai as genai
 import json
 import re
+import streamlit as st
+from google import genai
+from google.genai import types
 
 # ==========================================
-# 0. 系統初始化與 Supabase 連線設定
+# 0. 純邏輯層：模型矩陣、BYOK 淨化、級聯備援與防呆解析
 # ==========================================
-st.set_page_config(page_title="咒語魔法書 2.0 Prompt Guidebook", page_icon="✨", layout="wide")
+APP_VERSION = "2.0.2-DD"
 
-supabase_connected = False
-try:
-    from supabase import create_client, Client
-    SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
-    SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
-    if SUPABASE_URL and SUPABASE_KEY:
-        supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-        supabase_connected = True
-except Exception:
-    supabase_connected = False
+# 2026/12 現役穩定與滾動主力模型（已全面移除退役之 1.5 / 2.0 與自動路由舊字串 2.5）
+MODEL_RADAR = {
+    "Gemini 3.8 Flash 🥇 旗艦推薦": {
+        "model": "gemini-3.8-flash",
+        "desc": "最新主力旗艦：極速運算、複雜邏輯與指令編譯首選",
+    },
+    "Gemini 3.5 Flash-Lite ⚡ 極速輕量": {
+        "model": "gemini-3.5-flash-lite",
+        "desc": "超低延遲、高免費額度與高併發輕量編譯首選",
+    },
+    "Gemini 3.6 Flash 🛡️ 穩定主力": {
+        "model": "gemini-3.6-flash",
+        "desc": "成熟穩健版本：高性價比、長文穩定輸出",
+    },
+    "Gemini Flash Latest 🔄 動態最新": {
+        "model": "gemini-flash-latest",
+        "desc": "Google 官方自動追蹤最新 Flash 端點",
+    },
+    "Gemini Pro Latest 🧠 深度推理": {
+        "model": "gemini-pro-latest",
+        "desc": "旗艦深度推理引擎（若免費層受限會自動無縫降級至 Flash）",
+    },
+}
 
-# ==========================================
-# 1. 頁面與基本設定
-# ==========================================
-st.title("✨ 咒語魔法書 2.0 Prompt Guidebook")
-st.caption("🚀 正式對外發布版 ｜ 支援全球 Google AI Studio BYOK (Bring Your Own Key) 零死角容錯")
-st.markdown("將模糊的自然語言，一鍵轉譯為高精準度、無雜訊、具備結構化防呆機制的 AI 頂級指令提示詞。")
+CASCADE_FALLBACK_CHAIN = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-flash-latest",
+]
 
-# ==========================================
-# 2. 側邊欄：法師身份認證 ＆ BYOK 設定
-# ==========================================
-with st.sidebar:
-    st.header("👤 法師身份認證")
-    if supabase_connected:
-        if 'user' not in st.session_state:
-            st.info("登入或註冊後，解鎖「魔法迴廊」自動雲端備份功能！")
-            
-            # 切換 登入 / 註冊 模式
-            auth_mode = st.radio("選擇操作", ["🔓 登入", "📝 註冊新帳號"], horizontal=True)
-            
-            email = st.text_input("輸入 Email")
-            password = st.text_input("輸入密碼 (至少 6 位數)", type="password")
-            
-            if st.button("🚀 確認送出", use_container_width=True, type="primary"):
-                if not email or not password:
-                    st.warning("請填寫 Email 與密碼！")
-                elif len(password) < 6:
-                    st.warning("密碼必須至少 6 個字元！")
-                else:
-                    with st.spinner("連線至雲端金庫中..."):
-                        try:
-                            if auth_mode == "📝 註冊新帳號":
-                                res = supabase.auth.sign_up({"email": email, "password": password})
-                                if res.user:
-                                    st.session_state['user'] = res.user
-                                    st.success("註冊並登入成功！魔法迴廊已開啟。")
-                                    st.rerun()
-                            else:
-                                res = supabase.auth.sign_in_with_password({"email": email, "password": password})
-                                if res.user:
-                                    st.session_state['user'] = res.user
-                                    st.success("登入成功！魔法迴廊已開啟。")
-                                    st.rerun()
-                        except Exception as e:
-                            err_msg = str(e)
-                            if "already registered" in err_msg:
-                                st.error("此 Email 已經註冊過囉，請切換至「登入」模式。")
-                            elif "Invalid login credentials" in err_msg:
-                                st.error("Email 或密碼錯誤，請重新確認！")
-                            else:
-                                st.error(f"發生錯誤：{err_msg}")
-        else:
-            st.success(f"✅ 已登入法師：\n{st.session_state['user'].email}")
-            if st.button("🚪 登出帳號", use_container_width=True):
-                try:
-                    supabase.auth.sign_out()
-                except Exception:
-                    pass
-                del st.session_state['user']
-                st.rerun()
-    else:
-        st.info("🌐 **純 BYOK 訪客模式**\n\n無需註冊即可直接詠唱！提示詞結果保存在當前會話中。")
+EXCLUDED_MODEL_KEYWORDS = (
+    "embedding",
+    "embed",
+    "imagen",
+    "veo",
+    "tts",
+    "audio",
+    "live",
+    "aqa",
+    "bisection",
+    "robotics",
+    "computer-use",
+    "deep-research",
+    "image",
+    "vision",
+    "learnlm",
+    "gemma",
+    "nano-banana",
+)
 
-    st.divider()
-
-    st.header("⚙️ 魔法書後端設定 (BYOK)")
-    raw_api_key = st.text_input("🔑 輸入你的魔力來源 (Google Gemini API Key)", type="password")
-    api_key = raw_api_key.strip() if raw_api_key else ""
-    st.markdown("[👉 點我前往取得免費 API Key (Google AI Studio)](https://aistudio.google.com/app/apikey)")
-    
-    with st.expander("🦠 草履蟲指南：取得魔力來源"):
-        st.markdown("""
-        **只要 30 秒，超無腦 5 步驟：**
-        1. 點擊上方的 **「👉 點我前往...」** 連結。
-        2. 勾選同意條款，並用 Google 帳號登入。
-        3. 點擊藍色按鈕 **「Get API key」** ➡️ **「Create API key」**。
-        4. 複製 `AIza...` 開頭的字串，貼回上方框框中！
-        """)
-    
-    st.divider()
-    st.subheader("📡 模型雷達 (Model Radar)")
-    
-    MODEL_RADAR = {
-        "Gemini 2.5 Flash 🥇 推薦：最新極速運算、邏輯編譯首選": "models/gemini-2.5-flash",
-        "Gemini 3.5 Flash-Lite ⚡ 極速輕量版：最新超低延遲反應": "models/gemini-3.5-flash-lite",
-        "Gemini 2.0 Flash 🛡️ 經典穩定版：高性價比、穩健輸出": "models/gemini-2.0-flash",
-        "Gemini 1.5 Flash 🌐 廣泛相容版：最高相容性保證": "models/gemini-1.5-flash",
-        "Gemini 2.5 Pro 🧠 深度推理版：旗艦級高精準編譯": "models/gemini-2.5-pro"
-    }
-    
-    model_choice_label = st.selectbox("選擇 AI 施法引擎", options=list(MODEL_RADAR.keys()), index=0)
-    actual_model_name = MODEL_RADAR[model_choice_label]
-
-# ==========================================
-# 3. 核心大腦：Meta-Prompt ＆ 容錯架構
-# ==========================================
 META_PROMPT = """
 # Role & Persona
 你是《咒語魔法書 Prompt Guidebook》的核心編譯引擎。你是一個「雙面人格」的頂尖提示詞大師：
@@ -137,8 +83,8 @@ META_PROMPT = """
 請嚴格依照以下 JSON Schema 輸出純 JSON 字串：
 {
   "optimized_prompt": {
-    "Role": "...", "Context": "...", "Task": "...", "Success_Criteria": "...", 
-    "Output_Format": "具體格式要求", "Constraints": "...", "Tone": "...", 
+    "Role": "...", "Context": "...", "Task": "...", "Success_Criteria": "...",
+    "Output_Format": "具體格式要求", "Constraints": "...", "Tone": "...",
     "Examples": "...", "Steps": "..."
   },
   "diagnostics": [{"roast": "...", "guide": "..."}],
@@ -148,69 +94,516 @@ META_PROMPT = """
 }
 """
 
-CASCADE_FALLBACK_CHAIN = [
-    "models/gemini-2.5-flash",
-    "models/gemini-1.5-flash",
-    "models/gemini-2.0-flash"
-]
 
-def call_gemini_with_cascade(primary_model_name, prompt, system_instruction=None, generation_config=None):
+def sanitize_api_key(raw_key: str) -> str:
+    """清除外部使用者複製 API Key 時常見的空白、換行、全形空格、零寬字元與引號。"""
+    if not raw_key:
+        return ""
+    cleaned = re.sub(r"[\s\u200b\u200c\u200d\ufeff\u3000]+", "", str(raw_key))
+    return cleaned.strip("\"'`")
+
+
+def normalize_model_name(name: str) -> str:
+    """統一移除 models/ 前綴，確保模型名稱去重與相容性。"""
+    cleaned = (name or "").strip()
+    if cleaned.startswith("models/"):
+        cleaned = cleaned[len("models/"):]
+    return cleaned
+
+
+def is_invalid_key_error(err_lower: str) -> bool:
+    """精準辨識真正的 API Key 無效 / 憑證認證錯誤（避免誤判一般 400）。"""
+    markers = (
+        "api_key_invalid",
+        "api key not valid",
+        "invalid api key",
+        "api key expired",
+        "api_key_expired",
+        "unauthenticated",
+        "401",
+        "permission_denied",
+        "permission denied",
+        "invalid_api_key",
+    )
+    return any(m in err_lower for m in markers)
+
+
+def is_location_error(err_lower: str) -> bool:
+    """辨識 Google AI Studio 地區存取限制錯誤。"""
+    return "location is not supported" in err_lower or "user location is not supported" in err_lower
+
+
+def is_json_mode_unsupported_error(err_lower: str) -> bool:
+    """辨識特定端點不支援 response_mime_type=application/json 的情境。"""
+    return "response_mime_type" in err_lower or "json mode" in err_lower
+
+
+def is_cascade_retryable_error(err_lower: str) -> bool:
+    """判斷是否應觸發級聯模型備援（404 退役、429 分桶配額上限、503/500 暫時過載）。"""
+    if is_invalid_key_error(err_lower) or is_location_error(err_lower):
+        return False
+    retry_markers = (
+        "404",
+        "not found",
+        "not_found",
+        "no longer available",
+        "deprecated",
+        "retired",
+        "unsupported",
+        "does not exist",
+        "429",
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "503",
+        "unavailable",
+        "overloaded",
+        "500",
+        "internal",
+        "deadline_exceeded",
+        "timeout",
+    )
+    return any(m in err_lower for m in retry_markers)
+
+
+def score_discovered_model(model_name: str) -> tuple:
+    """為動態探索到的 Gemini 文字模型排序：優先新版、穩定版、Flash 系列。"""
+    m = model_name.lower()
+    ver_match = re.search(r"gemini-(\d+)(?:\.(\d+))?", m)
+    major = int(ver_match.group(1)) if ver_match else 0
+    minor = int(ver_match.group(2)) if (ver_match and ver_match.group(2)) else 0
+    is_stable = 0 if any(tag in m for tag in ("exp", "preview", "alpha", "beta")) else 1
+    if "flash-lite" in m:
+        family_rank = 2
+    elif "flash" in m:
+        family_rank = 3
+    elif "pro" in m:
+        family_rank = 1
+    else:
+        family_rank = 0
+    return (major, minor, is_stable, family_rank, m)
+
+
+def discover_available_models(client) -> list:
+    """使用使用者的 BYOK Client 動態查詢當下支援 generateContent 的現役 Gemini 文字模型。"""
+    discovered = []
+    try:
+        for m in client.models.list():
+            raw_name = getattr(m, "name", "") or ""
+            model_id = normalize_model_name(raw_name)
+            model_lower = model_id.lower()
+            if not model_lower.startswith("gemini-"):
+                continue
+            if any(bad in model_lower for bad in EXCLUDED_MODEL_KEYWORDS):
+                continue
+            actions = (
+                getattr(m, "supported_actions", None)
+                or getattr(m, "supported_generation_methods", None)
+                or []
+            )
+            if actions and not any("generatecontent" in str(a).lower() for a in actions):
+                continue
+            discovered.append(model_id)
+    except Exception:
+        return []
+    unique = list(dict.fromkeys(discovered))
+    unique.sort(key=score_discovered_model, reverse=True)
+    return unique
+
+
+def extract_response_text(response) -> str:
+    """安全提取模型回傳文字，防禦空候選或安全過濾器攔截導致的崩潰。"""
+    try:
+        text = getattr(response, "text", None)
+    except Exception:
+        text = None
+    if text and str(text).strip():
+        return str(text)
+
+    candidates = getattr(response, "candidates", None) or []
+    parts_text = []
+    for cand in candidates:
+        content = getattr(cand, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            p_text = getattr(part, "text", None)
+            if p_text:
+                parts_text.append(str(p_text))
+    joined = "\n".join(parts_text).strip()
+    if joined:
+        return joined
+    raise ValueError("EMPTY_OR_BLOCKED_RESPONSE")
+
+
+def _build_generate_config(system_instruction=None, response_mime_type=None):
+    config_kwargs = {}
+    if system_instruction:
+        config_kwargs["system_instruction"] = system_instruction
+    if response_mime_type:
+        config_kwargs["response_mime_type"] = response_mime_type
+    return types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+
+
+def call_gemini_with_cascade(
+    client,
+    primary_model_name: str,
+    prompt: str,
+    system_instruction: str = None,
+    response_mime_type: str = None,
+    fallback_chain=None,
+):
     """
-    嘗試使用指定模型生成內容。若遇到 404 / NotFound / 停用錯誤，自動依序使用 CASCADE_FALLBACK_CHAIN 重試。
+    零死角雙層備援引擎：
+    1. 第一層：依序嘗試 [主選模型] + 靜態現役備援鏈（遇 404/429/503 自動降級）。
+    2. 第二層：若靜態鏈全數失敗，呼叫使用者自己的 BYOK Key 動態探索可用模型並重試。
+    3. 憑證無效 / 地區封鎖立即熔斷（Fail-Fast），不浪費重試時間。
     回傳: (response_text, used_model_name, fallback_triggered)
     """
-    models_to_try = [primary_model_name]
-    for m in CASCADE_FALLBACK_CHAIN:
-        if m not in models_to_try:
-            models_to_try.append(m)
+    chain = list(fallback_chain) if fallback_chain is not None else list(CASCADE_FALLBACK_CHAIN)
+    primary_clean = normalize_model_name(primary_model_name)
+    models_to_try = [primary_clean]
+    for m in chain:
+        m_clean = normalize_model_name(m)
+        if m_clean and m_clean not in models_to_try:
+            models_to_try.append(m_clean)
 
+    tried = set()
     last_err = None
-    for idx, model_name in enumerate(models_to_try):
+
+    def _try_model(model_name: str):
+        config = _build_generate_config(
+            system_instruction=system_instruction,
+            response_mime_type=response_mime_type,
+        )
         try:
-            model = genai.GenerativeModel(
-                model_name=model_name,
-                system_instruction=system_instruction,
-                generation_config=generation_config
+            resp = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=config,
             )
-            response = model.generate_content(prompt)
-            return response.text, model_name, (idx > 0)
+            return extract_response_text(resp)
+        except Exception as inner_err:
+            if response_mime_type and is_json_mode_unsupported_error(str(inner_err).lower()):
+                fallback_cfg = _build_generate_config(
+                    system_instruction=system_instruction,
+                    response_mime_type=None,
+                )
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=fallback_cfg,
+                )
+                return extract_response_text(resp)
+            raise
+
+    # 第一層：靜態主力 + 級聯備援鏈
+    for idx, model_name in enumerate(models_to_try):
+        tried.add(model_name)
+        try:
+            text = _try_model(model_name)
+            return text, model_name, (idx > 0)
         except Exception as e:
             last_err = e
             err_lower = str(e).lower()
-            # 判斷是否為 404、模型退役、未找到或端點不支援
-            if any(k in err_lower for k in ["404", "not found", "no longer available", "not_found", "unsupported", "deprecated"]):
+            if is_cascade_retryable_error(err_lower):
                 continue
-            else:
-                # 認證錯誤 (400/403) 或 配額超標 (429) 直接拋出
-                raise e
+            raise
+
+    # 第二層：終極動態模型探索（因應 Google 未來任意新舊模型更迭）
+    dynamic_models = [m for m in discover_available_models(client) if m not in tried][:4]
+    for model_name in dynamic_models:
+        tried.add(model_name)
+        try:
+            text = _try_model(model_name)
+            return text, model_name, True
+        except Exception as e:
+            last_err = e
+            err_lower = str(e).lower()
+            if is_cascade_retryable_error(err_lower):
+                continue
+            raise
 
     raise last_err
 
-def clean_and_parse_json(raw_text):
-    """
-    穩健型 JSON 解析器，防禦 Markdown 標籤、跳脫控制字元與尾隨逗號
-    """
-    text = raw_text.strip()
-    if text.startswith("```json"):
-        text = text[7:]
-    elif text.startswith("```"):
-        text = text[3:]
-    if text.endswith("```"):
-        text = text[:-3]
-    text = text.strip()
 
-    start_idx, end_idx = text.find('{'), text.rfind('}')
-    if start_idx != -1 and end_idx != -1:
-        clean_json_str = text[start_idx:end_idx+1]
+def clean_and_parse_json(raw_text: str) -> dict:
+    """穩健型 JSON 解析器：自動剝離 Markdown 標籤、處理控制字元與尾隨逗號。"""
+    text = (raw_text or "").strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+
+    start_idx, end_idx = text.find("{"), text.rfind("}")
+    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
+        clean_json_str = text[start_idx : end_idx + 1]
     else:
         raise ValueError("JSON_FORMAT_ERROR")
 
-    try:
-        return json.loads(clean_json_str)
-    except json.JSONDecodeError:
-        # 修復常見尾隨逗號錯誤
-        repaired = re.sub(r',\s*([}\]])', r'\1', clean_json_str)
-        return json.loads(repaired)
+    for candidate in (
+        clean_json_str,
+        re.sub(r",\s*([}\]])", r"\1", clean_json_str),
+    ):
+        try:
+            parsed = json.loads(candidate, strict=False)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            continue
+    raise ValueError("JSON_FORMAT_ERROR")
+
+
+def parse_score(raw_score, default: int = 60) -> int:
+    """安全解析戰鬥力分數，相容整數、浮點數與字串（如 '85/100'），並鉗制於 0~100。"""
+    if isinstance(raw_score, bool):
+        return default
+    if isinstance(raw_score, (int, float)):
+        return max(0, min(100, int(round(raw_score))))
+    if isinstance(raw_score, str):
+        match = re.search(r"-?\d+(?:\.\d+)?", raw_score)
+        if match:
+            try:
+                return max(0, min(100, int(round(float(match.group(0))))))
+            except ValueError:
+                pass
+    return default
+
+
+def synthesize_markdown_from_prompt(opt_data: dict) -> str:
+    """當模型漏填 markdown_export 時，自動從結構化欄位合成完整可用 Markdown。"""
+    lines = []
+    for key, value in opt_data.items():
+        if not value or str(value).strip().lower() == "null":
+            continue
+        lines.append(f"## {key}")
+        if isinstance(value, list):
+            for item in value:
+                lines.append(f"- {item}")
+        elif isinstance(value, dict):
+            for k, v in value.items():
+                lines.append(f"- **{k}**: {v}")
+        else:
+            lines.append(str(value))
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def normalize_compiled_result(data: dict) -> dict:
+    """將模型回傳的 JSON 正規化為前端絕對不會白屏崩潰的標準結構。"""
+    if not isinstance(data, dict):
+        data = {}
+
+    opt_raw = data.get("optimized_prompt")
+    opt_prompt = opt_raw if isinstance(opt_raw, dict) else {}
+
+    diag_raw = data.get("diagnostics")
+    diagnostics = []
+    if isinstance(diag_raw, list):
+        for item in diag_raw:
+            if isinstance(item, dict):
+                diagnostics.append(
+                    {
+                        "roast": str(item.get("roast") or ""),
+                        "guide": str(item.get("guide") or ""),
+                    }
+                )
+            elif item is not None:
+                diagnostics.append({"roast": str(item), "guide": ""})
+
+    scorecard_raw = data.get("scorecard")
+    scorecard_dict = scorecard_raw if isinstance(scorecard_raw, dict) else {}
+    scorecard = {
+        "score": parse_score(scorecard_dict.get("score", 60)),
+        "evaluation": str(scorecard_dict.get("evaluation") or ""),
+    }
+
+    summary = str(data.get("summary") or "")
+    markdown_export = data.get("markdown_export")
+    if not isinstance(markdown_export, str) or not markdown_export.strip():
+        markdown_export = synthesize_markdown_from_prompt(opt_prompt)
+
+    return {
+        "optimized_prompt": opt_prompt,
+        "diagnostics": diagnostics,
+        "scorecard": scorecard,
+        "summary": summary,
+        "markdown_export": markdown_export,
+    }
+
+
+def format_friendly_error(err: Exception) -> str:
+    """統一友善錯誤訊息分類器（供編譯引擎與真實召喚共用）。"""
+    raw = str(err)
+    err_lower = raw.lower()
+    if is_location_error(err_lower):
+        return "🌍 目前所在地區或網路節點受 Google AI Studio 地區限制，請確認連線地區設定後再試。"
+    if is_invalid_key_error(err_lower):
+        return "🔑 Google Gemini API Key 無效或已停用，請檢查左側輸入的 Key（開頭應為 AIza...，且勿包含多餘字元）！"
+    if any(k in err_lower for k in ("429", "quota", "resource_exhausted", "rate limit")):
+        return "🛑 你的 Google API Key 免費額度或每分鐘呼叫次數已達上限（429），系統已嘗試多引擎備援仍受限，請稍候 1 分鐘再試或更換 Key！"
+    if "empty_or_blocked_response" in err_lower or "safety" in err_lower:
+        return "🛡️ 回應內容被模型安全機制攔截或輸出為空，請微調原始指令措辭後重試。"
+    if "json" in err_lower:
+        return "🧩 模型輸出格式解析異常，請再次點擊「詠唱」重試！"
+    if any(k in err_lower for k in ("404", "not found", "no longer available", "deprecated")):
+        return "📡 所選與備援模型端點皆暫時無法存取，建議先點擊左側「🩺 測試 API Key 與模型連線」確認此 Key 的可用模型！"
+    return f"⚠️ 執行過程發生異常：{raw}"
+
+
+# ==========================================
+# 1. Streamlit 頁面初始化與 Supabase 連線（含 Session 還原）
+# ==========================================
+st.set_page_config(page_title="咒語魔法書 2.0 Prompt Guidebook", page_icon="✨", layout="wide")
+
+supabase_connected = False
+supabase = None
+try:
+    from supabase import create_client, Client
+
+    SUPABASE_URL = st.secrets.get("SUPABASE_URL", "")
+    SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
+    if SUPABASE_URL and SUPABASE_KEY:
+        supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+        supabase_connected = True
+        saved_session = st.session_state.get("supabase_session")
+        if isinstance(saved_session, dict) and saved_session.get("access_token") and saved_session.get("refresh_token"):
+            try:
+                supabase.auth.set_session(
+                    saved_session["access_token"],
+                    saved_session["refresh_token"],
+                )
+            except Exception:
+                st.session_state.pop("supabase_session", None)
+                st.session_state.pop("user", None)
+except Exception:
+    supabase_connected = False
+    supabase = None
+
+# ==========================================
+# 2. 頁面標題與說明
+# ==========================================
+st.title("✨ 咒語魔法書 2.0 Prompt Guidebook")
+st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援全球 Google AI Studio BYOK (Bring Your Own Key) 零死角容錯")
+st.markdown("將模糊的自然語言，一鍵轉譯為高精準度、無雜訊、具備結構化防呆機制的 AI 頂級指令提示詞。")
+
+# ==========================================
+# 3. 側邊欄：法師身份認證 ＆ BYOK 設定
+# ==========================================
+with st.sidebar:
+    st.header("👤 法師身份認證")
+    if supabase_connected and supabase is not None:
+        if "user" not in st.session_state:
+            st.info("登入或註冊後，解鎖「魔法迴廊」自動雲端備份功能！（不登入也能直接 BYOK 詠唱）")
+
+            auth_mode = st.radio("選擇操作", ["🔓 登入", "📝 註冊新帳號"], horizontal=True)
+            email = st.text_input("輸入 Email").strip()
+            password = st.text_input("輸入密碼 (至少 6 位數)", type="password")
+
+            if st.button("🚀 確認送出", use_container_width=True, type="primary"):
+                if not email or not password:
+                    st.warning("請填寫 Email 與密碼！")
+                elif len(password) < 6:
+                    st.warning("密碼必須至少 6 個字元！")
+                else:
+                    with st.spinner("連線至雲端金庫中..."):
+                        try:
+                            if auth_mode == "📝 註冊新帳號":
+                                res = supabase.auth.sign_up({"email": email, "password": password})
+                                if res.user and res.session:
+                                    st.session_state["user"] = res.user
+                                    st.session_state["supabase_session"] = {
+                                        "access_token": res.session.access_token,
+                                        "refresh_token": res.session.refresh_token,
+                                    }
+                                    st.success("註冊並登入成功！魔法迴廊已開啟。")
+                                    st.rerun()
+                                elif res.user:
+                                    st.info("📧 註冊申請已送出！請先至您的信箱點擊驗證連結，再切換至「🔓 登入」。")
+                            else:
+                                res = supabase.auth.sign_in_with_password({"email": email, "password": password})
+                                if res.user:
+                                    st.session_state["user"] = res.user
+                                    if res.session:
+                                        st.session_state["supabase_session"] = {
+                                            "access_token": res.session.access_token,
+                                            "refresh_token": res.session.refresh_token,
+                                        }
+                                    st.success("登入成功！魔法迴廊已開啟。")
+                                    st.rerun()
+                        except Exception as e:
+                            err_msg = str(e)
+                            if "already registered" in err_msg.lower():
+                                st.error("此 Email 已經註冊過囉，請切換至「登入」模式。")
+                            elif "invalid login credentials" in err_msg.lower():
+                                st.error("Email 或密碼錯誤，請重新確認！")
+                            elif "email not confirmed" in err_msg.lower():
+                                st.error("📧 此帳號尚未完成信箱驗證，請先至信箱點擊驗證連結！")
+                            else:
+                                st.error(f"發生錯誤：{err_msg}")
+        else:
+            st.success(f"✅ 已登入法師：\n{st.session_state['user'].email}")
+            if st.button("🚪 登出帳號", use_container_width=True):
+                try:
+                    supabase.auth.sign_out()
+                except Exception:
+                    pass
+                st.session_state.pop("user", None)
+                st.session_state.pop("supabase_session", None)
+                st.rerun()
+    else:
+        st.info("🌐 **純 BYOK 訪客模式**\n\n無需註冊即可直接詠唱！提示詞結果保存在當前會話中。")
+
+    st.divider()
+
+    st.header("⚙️ 魔法書後端設定 (BYOK)")
+    raw_api_key = st.text_input("🔑 輸入你的魔力來源 (Google Gemini API Key)", type="password")
+    api_key = sanitize_api_key(raw_api_key)
+    st.markdown("[👉 點我前往取得免費 API Key (Google AI Studio)](https://aistudio.google.com/app/apikey)")
+
+    if st.button("🩺 測試 API Key 與模型連線", use_container_width=True):
+        if not api_key:
+            st.warning("請先在上方輸入 Google Gemini API Key！")
+        else:
+            with st.spinner("正在連線 Google AI Studio 檢測可用模型..."):
+                try:
+                    diag_client = genai.Client(api_key=api_key)
+                    avail_models = discover_available_models(diag_client)
+                    if avail_models:
+                        st.success(f"✅ 金鑰驗證成功！共偵測到 {len(avail_models)} 個可用文字模型。")
+                        st.caption("推薦優先可用：" + "、".join(avail_models[:5]))
+                    else:
+                        # 若 list_models 權限受限，嘗試最小化呼叫驗證 Key
+                        _, verified_model, _ = call_gemini_with_cascade(
+                            client=diag_client,
+                            primary_model_name=CASCADE_FALLBACK_CHAIN[0],
+                            prompt="ping",
+                        )
+                        st.success(f"✅ 金鑰驗證成功！（可用引擎：{verified_model}）")
+                except Exception as diag_err:
+                    st.error(format_friendly_error(diag_err))
+
+    with st.expander("🦠 草履蟲指南：取得魔力來源"):
+        st.markdown(
+            """
+            **只要 30 秒，超無腦 4 步驟：**
+            1. 點擊上方的 **「👉 點我前往...」** 連結。
+            2. 勾選同意條款，並用 Google 帳號登入。
+            3. 點擊藍色按鈕 **「Get API key」** ➡️ **「Create API key」**。
+            4. 複製 `AIza...` 開頭的字串，貼回上方框框中！
+            *(系統會自動清除誤複製的空白與引號，且金鑰僅用於你的當次請求，絕不寫入全域狀態)*
+            """
+        )
+
+    st.divider()
+    st.subheader("📡 模型雷達 (Model Radar)")
+
+    model_choice_label = st.selectbox(
+        "選擇 AI 施法引擎",
+        options=list(MODEL_RADAR.keys()),
+        index=0,
+    )
+    selected_model_info = MODEL_RADAR[model_choice_label]
+    actual_model_name = selected_model_info["model"]
+    st.caption(f"ℹ️ {selected_model_info['desc']}（內建多層級聯＋動態模型自動容錯）")
 
 # ==========================================
 # 4. 主畫面：💡 快速靈感庫 (懶人無腦版)
@@ -221,22 +614,48 @@ st.markdown("不想努力了？點擊下方按鈕，直接套用草稿並修改�
 if "draft_text" not in st.session_state:
     st.session_state.draft_text = ""
 
-def set_template(template_str):
+
+def set_template(template_str: str):
     st.session_state.draft_text = template_str
+
 
 col1, col2, col3, col4 = st.columns(4)
 with col1:
-    if st.button("🤝 商務溝通", use_container_width=True): 
-        set_template("我要寫一封信給 [填入:客戶/老闆名稱]，告知他們 [填入:專案延遲/預算追加] 的情況，請幫我加上合理的解釋與補救措施，語氣要委婉但專業。")
+    st.button(
+        "🤝 商務溝通",
+        use_container_width=True,
+        on_click=set_template,
+        args=(
+            "我要寫一封信給 [填入:客戶/老闆名稱]，告知他們 [填入:專案延遲/預算追加] 的情況，請幫我加上合理的解釋與補救措施，語氣要委婉但專業。",
+        ),
+    )
 with col2:
-    if st.button("📢 社群行銷", use_container_width=True): 
-        set_template("幫我寫一篇關於 [填入:產品/活動名稱] 的 [填入:IG/FB] 貼文，目標客群是 [填入:年輕上班族/學生]，風格要幽默活潑，並包含行動呼籲。")
+    st.button(
+        "📢 社群行銷",
+        use_container_width=True,
+        on_click=set_template,
+        args=(
+            "幫我寫一篇關於 [填入:產品/活動名稱] 的 [填入:IG/FB] 貼文，目標客群是 [填入:年輕上班族/學生]，風格要幽默活潑，並包含行動呼籲。",
+        ),
+    )
 with col3:
-    if st.button("💻 程式除錯", use_container_width=True): 
-        set_template("我正在用 [填入:Python/JavaScript] 開發，這段程式碼一直報錯 [填入:錯誤訊息]。請幫我找出根本原因，並提供修改後的完整程式碼。")
+    st.button(
+        "💻 程式除錯",
+        use_container_width=True,
+        on_click=set_template,
+        args=(
+            "我正在用 [填入:Python/JavaScript] 開發，這段程式碼一直報錯 [填入:錯誤訊息]。請幫我找出根本原因，並提供修改後的完整程式碼。",
+        ),
+    )
 with col4:
-    if st.button("🧠 企劃發想", use_container_width=True): 
-        set_template("我是 [填入:行銷/專案經理]，請幫我發想 3 個關於 [填入:節慶行銷/新功能推廣] 的創新提案，需包含目標、執行步驟與預期效益。")
+    st.button(
+        "🧠 企劃發想",
+        use_container_width=True,
+        on_click=set_template,
+        args=(
+            "我是 [填入:行銷/專案經理]，請幫我發想 3 個關於 [填入:節慶行銷/新功能推廣] 的創新提案，需包含目標、執行步驟與預期效益。",
+        ),
+    )
 
 # ==========================================
 # 5. 主畫面：使用者輸入區
@@ -244,9 +663,9 @@ with col4:
 st.subheader("📝 自行輸入指令 (新手上路版)")
 original_prompt = st.text_area(
     "請盡情傾吐你的需求（就算是結巴的白話文也行），魔法書會自動幫你轉譯：",
-    height=150, 
+    height=150,
     placeholder="例如：我來不及交報告，幫我寫一封文情並茂的信。",
-    key="draft_text" 
+    key="draft_text",
 )
 
 visual_choice = st.radio(
@@ -254,13 +673,13 @@ visual_choice = st.radio(
     options=[
         "📝 結構化提示詞版型 (預設)",
         "📊 簡易 結構化表格 (適合比較、數據)",
-        "🗺️ 簡易 流程圖/心智圖 (Mermaid 視覺圖表)"
+        "🗺️ 簡易 流程圖/心智圖 (Mermaid 視覺圖表)",
     ],
-    horizontal=True
+    horizontal=True,
 )
 
 # ==========================================
-# 6. 編譯引擎執行邏輯
+# 6. 編譯引擎執行邏輯（隔離 Client + 零死角容錯）
 # ==========================================
 if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
     if not api_key:
@@ -268,114 +687,100 @@ if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
     elif not original_prompt.strip():
         st.warning("請輸入你的原始指令！")
     else:
-        if 'execution_result' in st.session_state:
-            del st.session_state['execution_result']
-            
+        st.session_state.pop("execution_result", None)
+        st.session_state.pop("execution_engine", None)
+
         combined_prompt = f"【使用者原始需求】\n{original_prompt}\n\n【使用者期望的視覺呈現】\n{visual_choice}"
-            
-        display_engine_name = model_choice_label.split('🥇')[0].split('(')[0].split('⚡')[0].split('🛡️')[0].split('🌐')[0].split('🧠')[0].strip()
+        display_engine_name = re.split(r"[🥇⚡🛡️🔄🧠(]", model_choice_label)[0].strip()
+
         with st.spinner(f"魔法書正在詠唱轉譯中（使用引擎：{display_engine_name}），請稍候..."):
             try:
-                genai.configure(api_key=api_key)
-                generation_config = genai.types.GenerationConfig(response_mime_type="application/json")
-                
+                client = genai.Client(api_key=api_key)
                 raw_text, used_model, fell_back = call_gemini_with_cascade(
+                    client=client,
                     primary_model_name=actual_model_name,
                     prompt=combined_prompt,
                     system_instruction=META_PROMPT,
-                    generation_config=generation_config
+                    response_mime_type="application/json",
                 )
                 if fell_back:
-                    st.toast(f"🪄 原選定模型已自動安全切換至 {used_model} 完成詠唱！", icon="🛡️")
+                    st.toast(f"🪄 原選定引擎暫時不可用，已自動安全切換至 {used_model} 完成詠唱！", icon="🛡️")
 
-                compiled_json = clean_and_parse_json(raw_text)
-                st.session_state['compiled_result'] = compiled_json
-                
-                # 🛡️ SaaS 資料庫儲存機制（若有 Supabase 連線）
-                if supabase_connected and 'user' in st.session_state:
+                compiled_json = normalize_compiled_result(clean_and_parse_json(raw_text))
+                st.session_state["compiled_result"] = compiled_json
+                st.session_state["compiled_engine"] = used_model
+
+                # 🛡️ SaaS 資料庫儲存機制（若有 Supabase 連線與已登入法師）
+                if supabase_connected and supabase is not None and "user" in st.session_state:
                     try:
                         db_payload = {
-                            "user_id": st.session_state['user'].id,
-                            "prompt_data": compiled_json
+                            "user_id": st.session_state["user"].id,
+                            "prompt_data": compiled_json,
                         }
                         supabase.table("prompt_history").insert(db_payload).execute()
                     except Exception as db_err:
                         st.toast(f"⚠️ 雲端備份失敗 ({str(db_err)})")
 
-                st.success("✨ 咒語編譯完成！")
+                st.success(f"✨ 咒語編譯完成！（實際引擎：`{used_model}`）")
                 st.balloons()
             except Exception as e:
-                error_msg = str(e).lower()
-                if "quota" in error_msg or "429" in error_msg or "resourceexhausted" in error_msg:
-                    st.error("🛑 你的 Google API Key 免費額度已達上限（429 Too Many Requests），請稍候再試或更換 Key！")
-                elif "api_key" in error_msg or "400" in error_msg or "invalid" in error_msg:
-                    st.error("🔑 Google Gemini API Key 無效，請檢查左側輸入的 Key（開頭應為 AIza...）！")
-                elif "json" in error_msg:
-                    st.error("🧩 模型輸出格式解析異常，請再次點擊「詠唱」重試！")
-                elif "404" in error_msg or "no longer available" in error_msg:
-                    st.error("📡 所有模型端點皆暫時無法連線，請稍後再試！")
-                else:
-                    st.error(f"⚠️ 詠唱過程發生異常：{str(e)}")
+                st.error(format_friendly_error(e))
 
 # ==========================================
 # 7. UI 頁籤渲染
 # ==========================================
-if 'compiled_result' in st.session_state or ('user' in st.session_state):
-    
-    if 'compiled_result' in st.session_state:
-        tabs = st.tabs(["✨ 究極咒語", "🧪 惡魔低語", "📊 戰鬥力分數卡", "📝 施法日誌", "📦 無腦打包", "🚀 真實召喚", "🗂️ 我的魔法迴廊"])
-        result_data = st.session_state['compiled_result']
-        
+if "compiled_result" in st.session_state or ("user" in st.session_state):
+    if "compiled_result" in st.session_state:
+        tabs = st.tabs(
+            ["✨ 究極咒語", "🧪 惡魔低語", "📊 戰鬥力分數卡", "📝 施法日誌", "📦 無腦打包", "🚀 真實召喚", "🗂️ 我的魔法迴廊"]
+        )
+        result_data = normalize_compiled_result(st.session_state["compiled_result"])
+        compiled_engine = st.session_state.get("compiled_engine", actual_model_name)
+
         with tabs[0]:
             st.markdown("### 結構化拆解")
-            opt_data = result_data.get("optimized_prompt", {})
-            if isinstance(opt_data, dict):
-                for key, value in opt_data.items():
-                    if value and value != "null":
-                        if isinstance(value, list):
-                            items_str = "\n> ".join([f"- {item}" for item in value])
-                            st.markdown(f"**【{key}】**\n> {items_str}")
-                        elif isinstance(value, dict):
-                            items_str = "\n> ".join([f"- **{k}**: {v}" for k, v in value.items()])
-                            st.markdown(f"**【{key}】**\n> {items_str}")
-                        else:
-                            st.markdown(f"**【{key}】**\n> {value}")
+            st.caption(f"⚡ 編譯引擎：`{compiled_engine}`")
+            opt_data = result_data["optimized_prompt"]
+            for key, value in opt_data.items():
+                if value and str(value).strip().lower() != "null":
+                    if isinstance(value, list):
+                        items_str = "\n> ".join([f"- {item}" for item in value])
+                        st.markdown(f"**【{key}】**\n> {items_str}")
+                    elif isinstance(value, dict):
+                        items_str = "\n> ".join([f"- **{k}**: {v}" for k, v in value.items()])
+                        st.markdown(f"**【{key}】**\n> {items_str}")
+                    else:
+                        st.markdown(f"**【{key}】**\n> {value}")
 
         with tabs[1]:
             st.markdown("### 天使與惡魔的指導")
-            diagnostics = result_data.get("diagnostics", [])
-            if isinstance(diagnostics, list):
-                for i, diag in enumerate(diagnostics, 1):
-                    with st.expander(f"診斷重點 {i}", expanded=True):
-                        if isinstance(diag, dict):
-                            st.markdown(f"**{diag.get('roast', '')}**")
-                            st.markdown(f"*{diag.get('guide', '')}*")
-                        else:
-                            st.markdown(f"**{str(diag)}**")
+            diagnostics = result_data["diagnostics"]
+            if not diagnostics:
+                st.info("本次編譯未回傳額外診斷項目。")
+            for i, diag in enumerate(diagnostics, 1):
+                with st.expander(f"診斷重點 {i}", expanded=True):
+                    st.markdown(f"**{diag.get('roast', '')}**")
+                    st.markdown(f"*{diag.get('guide', '')}*")
 
         with tabs[2]:
-            raw_score = result_data.get("scorecard", {}).get("score", 60)
-            try:
-                score = int(raw_score)
-            except (ValueError, TypeError):
-                score = 60
-            clamped_score = max(0, min(100, score))
+            scorecard = result_data["scorecard"]
+            clamped_score = parse_score(scorecard.get("score", 60))
             st.metric(label="原指令戰鬥力", value=f"{clamped_score} / 100")
             st.progress(clamped_score / 100)
-            st.info(result_data.get("scorecard", {}).get("evaluation", ""))
+            st.info(scorecard.get("evaluation", "") or "尚無評語。")
 
         with tabs[3]:
-            st.write(result_data.get("summary", ""))
+            st.write(result_data["summary"] or "尚無施法摘要。")
 
         with tabs[4]:
-            export_content = result_data.get("markdown_export", "")
+            export_content = result_data["markdown_export"]
             st.code(export_content, language="markdown")
             st.download_button(
                 label="📥 一鍵下載 Markdown 提示詞檔 (.md)",
                 data=export_content,
                 file_name="prompt_guidebook_optimized.md",
                 mime="text/markdown",
-                use_container_width=True
+                use_container_width=True,
             )
 
         with tabs[5]:
@@ -383,26 +788,38 @@ if 'compiled_result' in st.session_state or ('user' in st.session_state):
             if st.button("🚀 立即執行究極咒語", type="secondary"):
                 if not api_key:
                     st.error("🔑 請先在左側邊欄輸入 Google Gemini API Key！")
+                elif not result_data["markdown_export"].strip():
+                    st.warning("目前沒有可執行的究極咒語，請先點擊「詠唱」產生指令。")
                 else:
                     with st.spinner("AI 正在召喚，請稍候..."):
                         try:
-                            final_prompt = result_data.get("markdown_export", "")
-                            execute_prompt = final_prompt + "\n\n【防呆】：直接輸出 Markdown 與 ```mermaid 程式碼，絕對不要包裝在 JSON 裡！"
-                            genai.configure(api_key=api_key)
+                            final_prompt = result_data["markdown_export"]
+                            execute_prompt = (
+                                final_prompt
+                                + "\n\n【防呆】：直接輸出 Markdown 與 ```mermaid 程式碼，絕對不要包裝在 JSON 裡！"
+                            )
+                            exec_client = genai.Client(api_key=api_key)
                             exec_text, used_exec_model, exec_fell_back = call_gemini_with_cascade(
+                                client=exec_client,
                                 primary_model_name=actual_model_name,
-                                prompt=execute_prompt
+                                prompt=execute_prompt,
                             )
                             if exec_fell_back:
-                                st.toast(f"🪄 原選定模型已自動安全切換至 {used_exec_model} 執行！", icon="🛡️")
-                            st.session_state['execution_result'] = exec_text
+                                st.toast(
+                                    f"🪄 原選定引擎暫時不可用，召喚已自動安全切換至 {used_exec_model} 執行！",
+                                    icon="🛡️",
+                                )
+                            st.session_state["execution_result"] = exec_text
+                            st.session_state["execution_engine"] = used_exec_model
                         except Exception as ex:
-                            st.error(f"召喚失敗：{str(ex)}")
+                            st.error(format_friendly_error(ex))
 
-            if 'execution_result' in st.session_state:
+            if "execution_result" in st.session_state:
                 st.divider()
-                st.markdown(st.session_state['execution_result'])
-                
+                if st.session_state.get("execution_engine"):
+                    st.caption(f"⚡ 召喚引擎：`{st.session_state['execution_engine']}`")
+                st.markdown(st.session_state["execution_result"])
+
         history_tab = tabs[6]
     else:
         history_tab = st.tabs(["🗂️ 我的魔法迴廊"])[0]
@@ -410,25 +827,33 @@ if 'compiled_result' in st.session_state or ('user' in st.session_state):
     with history_tab:
         st.markdown("### 🗂️ 我的專屬魔法迴廊")
         st.caption("雲端金庫內建 2 天自動銷毀機制。")
-        
-        if not supabase_connected:
+
+        if not supabase_connected or supabase is None:
             st.info("ℹ️ 目前處於純 BYOK 訪客模式，歷史紀錄未連結至雲端資料庫。")
-        elif 'user' not in st.session_state:
+        elif "user" not in st.session_state:
             st.info("👈 請先於左側面板註冊或登入，解鎖個人專屬歷史紀錄！")
         else:
             if st.button("🔄 刷新迴廊"):
                 st.rerun()
-                
+
             try:
-                history = supabase.table("prompt_history").select("*").order("created_at", desc=True).execute()
+                history = (
+                    supabase.table("prompt_history")
+                    .select("*")
+                    .eq("user_id", st.session_state["user"].id)
+                    .order("created_at", desc=True)
+                    .limit(50)
+                    .execute()
+                )
                 if not history.data:
                     st.info("目前迴廊空空如也，快去詠唱你的第一個咒語吧！")
                 else:
                     for record in history.data:
-                        created_time = record['created_at'][:16].replace('T', ' ')
-                        p_data = record['prompt_data']
-                        task_name = p_data.get('optimized_prompt', {}).get('Task', '未命名任務')
+                        created_raw = str(record.get("created_at") or "")
+                        created_time = created_raw[:16].replace("T", " ") if created_raw else "未知時間"
+                        p_data = normalize_compiled_result(record.get("prompt_data") or {})
+                        task_name = str(p_data["optimized_prompt"].get("Task") or "未命名任務")
                         with st.expander(f"🕰️ {created_time} | {task_name[:30]}...", expanded=False):
-                            st.code(p_data.get('markdown_export', '無匯出資料'), language='markdown')
+                            st.code(p_data["markdown_export"] or "無匯出資料", language="markdown")
             except Exception as e:
                 st.error(f"讀取紀錄失敗：{str(e)}")
