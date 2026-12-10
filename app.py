@@ -7,7 +7,7 @@ from google.genai import types
 # ==========================================
 # 0. 純邏輯層：模型矩陣、BYOK 淨化、級聯備援與防呆解析
 # ==========================================
-APP_VERSION = "2.0.2-DD"
+APP_VERSION = "2.0.3-DD"
 
 # 2026/12 現役穩定與滾動主力模型（已全面移除退役之 1.5 / 2.0 與自動路由舊字串 2.5）
 MODEL_RADAR = {
@@ -366,6 +366,36 @@ def parse_score(raw_score, default: int = 60) -> int:
             except ValueError:
                 pass
     return default
+
+
+def format_prompt_field_value(value) -> str:
+    """將結構化拆解的單一欄位值正規化為可直接複製貼上的純文字/Markdown。"""
+    if value is None:
+        return ""
+    if isinstance(value, list):
+        items = [str(item).strip() for item in value if item is not None and str(item).strip() and str(item).strip().lower() != "null"]
+        return "\n".join(f"- {item}" for item in items)
+    if isinstance(value, dict):
+        items = [
+            f"- **{k}**: {v}"
+            for k, v in value.items()
+            if v is not None and str(v).strip() and str(v).strip().lower() != "null"
+        ]
+        return "\n".join(items)
+    text = str(value).strip()
+    return "" if text.lower() == "null" else text
+
+
+def format_structured_prompt_text(opt_data: dict) -> str:
+    """將結構化拆解組裝為可直接一鍵複製貼上的完整究極咒語。"""
+    if not isinstance(opt_data, dict):
+        return ""
+    blocks = []
+    for key, value in opt_data.items():
+        section_text = format_prompt_field_value(value)
+        if section_text:
+            blocks.append(f"【{key}】\n{section_text}")
+    return "\n\n".join(blocks).strip()
 
 
 def synthesize_markdown_from_prompt(opt_data: dict) -> str:
@@ -739,18 +769,19 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
 
         with tabs[0]:
             st.markdown("### 結構化拆解")
-            st.caption(f"⚡ 編譯引擎：`{compiled_engine}`")
+            st.caption(f"⚡ 編譯引擎：`{compiled_engine}` ｜ 💡 點選下方區塊右上角 📋 複製符號即可一鍵複製貼上")
             opt_data = result_data["optimized_prompt"]
-            for key, value in opt_data.items():
-                if value and str(value).strip().lower() != "null":
-                    if isinstance(value, list):
-                        items_str = "\n> ".join([f"- {item}" for item in value])
-                        st.markdown(f"**【{key}】**\n> {items_str}")
-                    elif isinstance(value, dict):
-                        items_str = "\n> ".join([f"- **{k}**: {v}" for k, v in value.items()])
-                        st.markdown(f"**【{key}】**\n> {items_str}")
-                    else:
-                        st.markdown(f"**【{key}】**\n> {value}")
+            structured_copy_text = format_structured_prompt_text(opt_data)
+            if structured_copy_text:
+                st.code(structured_copy_text, language="markdown", wrap_lines=True)
+                with st.expander("🧩 逐項分欄檢視與單項複製（可個別點擊右上角複製符號）", expanded=False):
+                    for key, value in opt_data.items():
+                        section_text = format_prompt_field_value(value)
+                        if section_text:
+                            st.markdown(f"**【{key}】**")
+                            st.code(section_text, language="markdown", wrap_lines=True)
+            else:
+                st.info("本次編譯未回傳結構化拆解內容。")
 
         with tabs[1]:
             st.markdown("### 天使與惡魔的指導")
@@ -774,7 +805,7 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
 
         with tabs[4]:
             export_content = result_data["markdown_export"]
-            st.code(export_content, language="markdown")
+            st.code(export_content, language="markdown", wrap_lines=True)
             st.download_button(
                 label="📥 一鍵下載 Markdown 提示詞檔 (.md)",
                 data=export_content,

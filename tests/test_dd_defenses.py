@@ -201,6 +201,27 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
         self.assertIn('supabase.auth.set_session(', self.source)
         self.assertIn('.eq("user_id", st.session_state["user"].id)', self.source)
 
+    def test_structured_prompt_one_click_copy_formatting(self):
+        fmt_field = self.ns["format_prompt_field_value"]
+        fmt_full = self.ns["format_structured_prompt_text"]
+
+        self.assertEqual(fmt_field("null"), "")
+        self.assertEqual(fmt_field(None), "")
+        self.assertEqual(fmt_field(["Step 1", "null", "Step 2"]), "- Step 1\n- Step 2")
+        self.assertEqual(fmt_field({"Tone": "專業", "Empty": None}), "- **Tone**: 專業")
+
+        full = fmt_full(
+            {
+                "Role": "資深商務顧問",
+                "Steps": ["釐清重點", "提出補救方案"],
+                "Examples": "null",
+                "Context": None,
+            }
+        )
+        self.assertEqual(full, "【Role】\n資深商務顧問\n\n【Steps】\n- 釐清重點\n- 提出補救方案")
+        self.assertIn('st.code(structured_copy_text, language="markdown", wrap_lines=True)', self.source)
+        self.assertIn('st.code(section_text, language="markdown", wrap_lines=True)', self.source)
+
 
 if __name__ == "__main__":
     unittest.main()
