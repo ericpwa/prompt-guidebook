@@ -223,5 +223,11 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
         self.assertIn('st.code(section_text, language="markdown", wrap_lines=True)', self.source)
 
 
+    def test_model_copy_avoids_latest_and_availability_guarantees(self):
+        self.assertNotIn("旗艦推薦", self.source)
+        self.assertNotIn("最新主力旗艦", self.source)
+        self.assertNotIn("零死角容錯", self.source)
+
+
 if __name__ == "__main__":
     unittest.main()
