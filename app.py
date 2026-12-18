@@ -11,9 +11,9 @@ APP_VERSION = "2.0.3-DD"
 
 # 2026/12 現役穩定與滾動主力模型（已全面移除退役之 1.5 / 2.0 與自動路由舊字串 2.5）
 MODEL_RADAR = {
-    "Gemini 3.8 Flash 🥇 旗艦推薦": {
+    "Gemini 3.8 Flash ✅ 穩定推薦": {
         "model": "gemini-3.8-flash",
-        "desc": "最新主力旗艦：極速運算、複雜邏輯與指令編譯首選",
+        "desc": "穩定版 Flash：適合運算、複雜邏輯與指令編譯",
     },
     "Gemini 3.5 Flash-Lite ⚡ 極速輕量": {
         "model": "gemini-3.5-flash-lite",
@@ -512,7 +512,7 @@ except Exception:
 # 2. 頁面標題與說明
 # ==========================================
 st.title("✨ 咒語魔法書 2.0 Prompt Guidebook")
-st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援全球 Google AI Studio BYOK (Bring Your Own Key) 零死角容錯")
+st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援 Google AI Studio BYOK｜現役模型級聯與動態探索")
 st.markdown("將模糊的自然語言，一鍵轉譯為高精準度、無雜訊、具備結構化防呆機制的 AI 頂級指令提示詞。")
 
 # ==========================================
@@ -709,7 +709,7 @@ visual_choice = st.radio(
 )
 
 # ==========================================
-# 6. 編譯引擎執行邏輯（隔離 Client + 零死角容錯）
+# 6. 編譯引擎執行邏輯（隔離 Client + 多層容錯）
 # ==========================================
 if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
     if not api_key:
