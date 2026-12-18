@@ -31,7 +31,7 @@ flowchart TD
 
 - **代碼庫**：GitHub（免費）
 - **伺服器與前端託管**：Streamlit Community Cloud（免伺服器費、自帶 HTTPS 網址）
-- **AI 算力**：Google Gemini API（使用者自備 Key，BYOK 免費額度充足）
+- **AI 算力**：Google Gemini API（使用者自備 Key；實際配額、費用與模型權限依帳號及 Google 當期政策）
 - **資料庫（選配）**：Supabase（免費雲端 PostgreSQL）
 
 ---
@@ -81,7 +81,7 @@ supabase>=2.0.0
 - 點擊右上角綠色按鈕 **「Commit changes...」** 送出。
 
 > [!TIP]
-> 2.0 正式強化版的 `app.py` 採用官方 `google-genai` 獨立請求隔離架構，並內建 **雙層防線（靜態現役級聯備援 ＋ BYOK 動態模型探索）** 與 **強健型 JSON 容錯解析**，絕不因多使用者競態或模型下線而中斷！
+> 2.0 正式強化版的 `app.py` 採用官方 `google-genai` 獨立請求隔離架構，並內建 **雙層防線（靜態現役級聯備援 ＋ BYOK 動態模型探索）** 與 **強健型 JSON 容錯解析**，可降低多使用者競態或模型下線造成的中斷風險；實際可用性仍受模型、配額、地區與上游服務影響。
 
 ---
 
@@ -165,7 +165,7 @@ SUPABASE_KEY = "你的anon_public_key"
 
 ### Q1：為什麼外部使用者以前會遇到 404 錯誤？
 - **原因**：舊版本選單中有已除役的舊模型（如 `gemini-1.5-flash`、`gemini-2.0-flash-lite`），或未做多使用者金鑰隔離。
-- **2.0 解決方案**：2.0 版全面升級 `google-genai` 並導入雙層防線：`call_gemini_with_cascade` 先依序切換現役模型（`gemini-3.8-flash` / `gemini-3.5-flash-lite` / `gemini-3.6-flash` / `gemini-flash-latest`），若仍受限則透過使用者的 BYOK Key 動態探索 Google AI Studio 當下可用模型重試，徹底杜絕 404 中斷。
+- **2.0 解決方案**：2.0 版全面升級 `google-genai` 並導入雙層防線：`call_gemini_with_cascade` 先依序切換現役模型（`gemini-3.8-flash` / `gemini-3.5-flash-lite` / `gemini-3.6-flash` / `gemini-flash-latest`），若仍受限則透過使用者的 BYOK Key 動態探索 Google AI Studio 當下可用模型重試，以降低因模型下線造成的 404 中斷風險。
 
 ### Q2：使用者的 API Key 複製時常常帶有空格或引號怎麼辦？
 - **2.0 解決方案**：代碼內建 `sanitize_api_key()`，自動清除頭尾/夾雜的空白、換行、全形空格、零寬字元與引號，且每次請求建立獨立 `genai.Client`，絕不發生跨使用者互相覆寫。
