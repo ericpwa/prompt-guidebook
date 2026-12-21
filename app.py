@@ -7,21 +7,21 @@ from google.genai import types
 # ==========================================
 # 0. 純邏輯層：模型矩陣、BYOK 淨化、級聯備援與防呆解析
 # ==========================================
-APP_VERSION = "2.0.3-DD"
+APP_VERSION = "2.0.4-DD"
 
-# 2026/12 現役穩定與滾動主力模型（已全面移除退役之 1.5 / 2.0 與自動路由舊字串 2.5）
+# 2026/12 現役穩定與滾動主力模型（已全面移除退役／封鎖之 1.5 / 2.0 / 2.5 / 3.6 / 3.7 與 4-argon）
 MODEL_RADAR = {
     "Gemini 3.8 Flash 🥇 旗艦推薦": {
         "model": "gemini-3.8-flash",
         "desc": "最新主力旗艦：極速運算、複雜邏輯與指令編譯首選",
     },
+    "Gemini 4 Hydrogen 🛡️ 新世代主力": {
+        "model": "gemini-4-hydrogen",
+        "desc": "Gemini 4 世代高速引擎：支援免費層、1M 上下文與精準指令編譯",
+    },
     "Gemini 3.5 Flash-Lite ⚡ 極速輕量": {
         "model": "gemini-3.5-flash-lite",
         "desc": "超低延遲、高免費額度與高併發輕量編譯首選",
-    },
-    "Gemini 3.6 Flash 🛡️ 穩定主力": {
-        "model": "gemini-3.6-flash",
-        "desc": "成熟穩健版本：高性價比、長文穩定輸出",
     },
     "Gemini Flash Latest 🔄 動態最新": {
         "model": "gemini-flash-latest",
@@ -35,8 +35,8 @@ MODEL_RADAR = {
 
 CASCADE_FALLBACK_CHAIN = [
     "gemini-3.8-flash",
+    "gemini-4-hydrogen",
     "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
     "gemini-flash-latest",
 ]
 
@@ -58,6 +58,8 @@ EXCLUDED_MODEL_KEYWORDS = (
     "learnlm",
     "gemma",
     "nano-banana",
+    "cyber",
+    "argon",
 )
 
 META_PROMPT = """
@@ -167,7 +169,7 @@ def is_cascade_retryable_error(err_lower: str) -> bool:
 
 
 def score_discovered_model(model_name: str) -> tuple:
-    """為動態探索到的 Gemini 文字模型排序：優先新版、穩定版、Flash 系列。"""
+    """為動態探索到的 Gemini 文字模型排序：優先新版、穩定版、支援免費層之 Flash / Hydrogen 系列。"""
     m = model_name.lower()
     ver_match = re.search(r"gemini-(\d+)(?:\.(\d+))?", m)
     major = int(ver_match.group(1)) if ver_match else 0
@@ -175,9 +177,9 @@ def score_discovered_model(model_name: str) -> tuple:
     is_stable = 0 if any(tag in m for tag in ("exp", "preview", "alpha", "beta")) else 1
     if "flash-lite" in m:
         family_rank = 2
-    elif "flash" in m:
+    elif "flash" in m or "hydrogen" in m:
         family_rank = 3
-    elif "pro" in m:
+    elif any(k in m for k in ("pro", "helium", "carbon", "neon")):
         family_rank = 1
     else:
         family_rank = 0

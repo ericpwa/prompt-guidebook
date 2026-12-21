@@ -85,7 +85,16 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
         self.assertIn("genai.Client(api_key=", self.source)
 
     def test_no_retired_models_in_radar_or_fallback(self):
-        retired = ("gemini-1.5-flash", "gemini-2.0-flash", "gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro")
+        retired = (
+            "gemini-1.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.0-flash-lite",
+            "gemini-2.5-flash",
+            "gemini-2.5-pro",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
+            "gemini-4-argon",
+        )
         radar_models = [v["model"] for v in self.ns["MODEL_RADAR"].values()]
         fallback_models = list(self.ns["CASCADE_FALLBACK_CHAIN"])
         for bad in retired:
@@ -106,13 +115,13 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
         client = FakeClient(
             behavior={
                 "gemini-3.8-flash": RuntimeError("404 NOT_FOUND: model no longer available"),
-                "gemini-3.5-flash-lite": RuntimeError("429 RESOURCE_EXHAUSTED: quota limit 0"),
-                "gemini-3.6-flash": '{"summary": "recovered"}',
+                "gemini-4-hydrogen": RuntimeError("429 RESOURCE_EXHAUSTED: quota limit 0"),
+                "gemini-3.5-flash-lite": '{"summary": "recovered"}',
             }
         )
         text, used, fell_back = fn(client, "models/gemini-3.8-flash", "hello", response_mime_type="application/json")
         self.assertEqual(text, '{"summary": "recovered"}')
-        self.assertEqual(used, "gemini-3.6-flash")
+        self.assertEqual(used, "gemini-3.5-flash-lite")
         self.assertTrue(fell_back)
 
     def test_dynamic_model_discovery_ultimate_fallback(self):
@@ -124,6 +133,8 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
             available_models=[
                 FakeModelInfo("models/text-embedding-004", ["embedContent"]),
                 FakeModelInfo("models/gemini-3-pro-image", ["generateContent"]),
+                FakeModelInfo("models/gemini-3.8-flash-cyber", ["generateContent"]),
+                FakeModelInfo("models/gemini-4-argon", ["generateContent"]),
                 FakeModelInfo("models/gemini-4.2-flash", ["generateContent"]),
                 FakeModelInfo("models/gemini-4-live", ["generateContent"]),
             ],
@@ -132,6 +143,23 @@ class TestPromptGuidebookDDDefenses(unittest.TestCase):
         self.assertEqual(text, '{"summary": "future-proof"}')
         self.assertEqual(used, "gemini-4.2-flash")
         self.assertTrue(fell_back)
+
+    def test_dynamic_discovery_prefers_free_tier_hydrogen_and_filters_excluded(self):
+        discover = self.ns["discover_available_models"]
+        client = FakeClient(
+            behavior={},
+            available_models=[
+                FakeModelInfo("models/gemini-4-neon", ["generateContent"]),
+                FakeModelInfo("models/gemini-4-carbon", ["generateContent"]),
+                FakeModelInfo("models/gemini-4-hydrogen", ["generateContent"]),
+                FakeModelInfo("models/gemini-4-argon", ["generateContent"]),
+                FakeModelInfo("models/gemini-3.8-flash-cyber", ["generateContent"]),
+            ],
+        )
+        models = discover(client)
+        self.assertEqual(models[0], "gemini-4-hydrogen")
+        self.assertNotIn("gemini-4-argon", models)
+        self.assertNotIn("gemini-3.8-flash-cyber", models)
 
     def test_invalid_api_key_fails_fast_without_retrying_other_models(self):
         fn = self.ns["call_gemini_with_cascade"]
