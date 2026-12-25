@@ -7,7 +7,7 @@ from google.genai import types
 # ==========================================
 # 0. 純邏輯層：模型矩陣、BYOK 淨化、級聯備援與防呆解析
 # ==========================================
-APP_VERSION = "2.0.4-DD"
+APP_VERSION = "2.0.5-DD"
 
 # 2026/12 現役穩定與滾動主力模型（已全面移除退役／封鎖之 1.5 / 2.0 / 2.5 / 3.6 / 3.7 與 4-argon）
 MODEL_RADAR = {
@@ -358,7 +358,7 @@ def clean_and_parse_json(raw_text: str) -> dict:
     raise ValueError("JSON_FORMAT_ERROR")
 
 
-def parse_score(raw_score, default: int = 60) -> int:
+def parse_score(raw_score, default=None):
     """安全解析戰鬥力分數，相容整數、浮點數與字串（如 '85/100'），並鉗制於 0~100。"""
     if isinstance(raw_score, bool):
         return default
@@ -369,7 +369,7 @@ def parse_score(raw_score, default: int = 60) -> int:
         if match:
             try:
                 return max(0, min(100, int(round(float(match.group(0))))))
-            except ValueError:
+            except (ValueError, OverflowError):
                 pass
     return default
 
@@ -434,7 +434,7 @@ def normalize_compiled_result(data: dict) -> dict:
     scorecard_raw = data.get("scorecard")
     scorecard_dict = scorecard_raw if isinstance(scorecard_raw, dict) else {}
     scorecard = {
-        "score": parse_score(scorecard_dict.get("score", 60)),
+        "score": parse_score(scorecard_dict.get("score")),
         "evaluation": str(scorecard_dict.get("evaluation") or ""),
     }
 
@@ -833,9 +833,12 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
 
         with tabs[2]:
             scorecard = result_data["scorecard"]
-            clamped_score = parse_score(scorecard.get("score", 60))
-            st.metric(label="原指令戰鬥力", value=f"{clamped_score} / 100")
-            st.progress(clamped_score / 100)
+            clamped_score = parse_score(scorecard.get("score"))
+            if clamped_score is None:
+                st.caption("此版本未提供有效評分。")
+            else:
+                st.metric(label="原指令戰鬥力", value=f"{clamped_score} / 100")
+                st.progress(clamped_score / 100)
             st.info(scorecard.get("evaluation", "") or "尚無評語。")
 
         with tabs[3]:
