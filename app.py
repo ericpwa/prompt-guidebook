@@ -7,7 +7,7 @@ from google.genai import types
 # ==========================================
 # 0. 純邏輯層：模型矩陣、BYOK 淨化、級聯備援與防呆解析
 # ==========================================
-APP_VERSION = "2.0.5-DD"
+APP_VERSION = "2.0.6-DD"
 
 # 2026/12 現役穩定與滾動主力模型（已全面移除退役／封鎖之 1.5 / 2.0 / 2.5 / 3.6 / 3.7 與 4-argon）
 MODEL_RADAR = {
@@ -476,20 +476,50 @@ def format_friendly_error(err: Exception) -> str:
     if is_invalid_key_error(err_lower):
         return "🔑 Google Gemini API Key 無效或已停用，請檢查左側輸入的 Key（開頭應為 AIza...，且勿包含多餘字元）！"
     if any(k in err_lower for k in ("429", "quota", "resource_exhausted", "rate limit")):
-        return "🛑 你的 Google API Key 免費額度或每分鐘呼叫次數已達上限（429），系統已嘗試多引擎備援仍受限，請稍候 1 分鐘再試或更換 Key！"
+        return "🛑 服務回覆限流或配額不足。請先核對用量與方案，這個訊息無法判定免費額度。"
     if "empty_or_blocked_response" in err_lower or "safety" in err_lower:
         return "🛡️ 回應內容被模型安全機制攔截或輸出為空，請微調原始指令措辭後重試。"
     if "json" in err_lower:
         return "🧩 模型輸出格式解析異常，請再次點擊「詠唱」重試！"
     if any(k in err_lower for k in ("404", "not found", "no longer available", "deprecated")):
-        return "📡 所選與備援模型端點皆暫時無法存取，建議先點擊左側「🩺 測試 API Key 與模型連線」確認此 Key 的可用模型！"
-    return f"⚠️ 執行過程發生異常：{raw}"
+        return "📡 所選與備援模型端點皆暫時無法存取，建議先點擊左側「🩺 查詢模型清單（不生成內容）」確認此 Key 的可用模型！"
+    return "⚠️ 請求未完成。請確認服務狀態與模型權限。為保護資料，已隱藏原始錯誤。"
 
 
 # ==========================================
 # 1. Streamlit 頁面初始化與 Supabase 連線（含 Session 還原）
 # ==========================================
 st.set_page_config(page_title="咒語魔法書 2.0 Prompt Guidebook", page_icon="✨", layout="wide")
+
+def _reset_generation():
+    st.session_state["allow_generation"] = False
+
+
+def _end_local_session():
+    for name in ("supabase_session", "user", "compiled_result", "compiled_engine",
+                 "execution_result", "execution_engine", "input_stamp"):
+        st.session_state.pop(name, None)
+    # Force keyed widgets to clear their client-side values before rendering.
+    for name in ("draft_text", "review_json", "provider_key"):
+        st.session_state[name] = ""
+    _reset_generation()
+
+
+def _accept_session(result, expected_id=None):
+    session = getattr(result, "session", None)
+    user = getattr(result, "user", None) or getattr(session, "user", None)
+    owner = getattr(user, "id", None)
+    if (not owner or (expected_id is not None and owner != expected_id)
+            or getattr(getattr(session, "user", None), "id", owner) != owner
+            or not getattr(session, "access_token", None)
+            or not getattr(session, "refresh_token", None)):
+        raise ValueError("INCOMPLETE_SESSION")
+    st.session_state["user"] = user
+    st.session_state["supabase_session"] = {
+        "access_token": session.access_token,
+        "refresh_token": session.refresh_token,
+    }
+
 
 supabase_connected = False
 supabase = None
@@ -501,25 +531,28 @@ try:
     if SUPABASE_URL and SUPABASE_KEY:
         supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
         supabase_connected = True
-        saved_session = st.session_state.get("supabase_session")
-        if isinstance(saved_session, dict) and saved_session.get("access_token") and saved_session.get("refresh_token"):
-            try:
-                supabase.auth.set_session(
-                    saved_session["access_token"],
-                    saved_session["refresh_token"],
-                )
-            except Exception:
-                st.session_state.pop("supabase_session", None)
-                st.session_state.pop("user", None)
 except Exception:
     supabase_connected = False
     supabase = None
+
+if "user" in st.session_state or "supabase_session" in st.session_state:
+    try:
+        saved = st.session_state["supabase_session"]
+        owner_id = st.session_state["user"].id
+        if not (supabase_connected and owner_id and saved["access_token"] and saved["refresh_token"]):
+            raise ValueError("INCOMPLETE_SESSION")
+        restored = supabase.auth.set_session(saved["access_token"], saved["refresh_token"])
+        _accept_session(restored, expected_id=owner_id)
+    except Exception:
+        _end_local_session()
+        st.warning("雲端帳戶連線中斷，已關閉歷史並清除本頁私人資料。請重新登入。")
+
 
 # ==========================================
 # 2. 頁面標題與說明
 # ==========================================
 st.title("✨ 咒語魔法書 2.0 Prompt Guidebook")
-st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援全球 Google AI Studio BYOK (Bring Your Own Key) 零死角容錯")
+st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ Google Gemini 自備金鑰（BYOK）｜預設關閉模型生成")
 st.markdown("將模糊的自然語言，一鍵轉譯為高精準度、無雜訊、具備結構化防呆機制的 AI 頂級指令提示詞。")
 
 # ==========================================
@@ -529,7 +562,7 @@ with st.sidebar:
     st.header("👤 法師身份認證")
     if supabase_connected and supabase is not None:
         if "user" not in st.session_state:
-            st.info("登入或註冊後，解鎖「魔法迴廊」自動雲端備份功能！（不登入也能直接 BYOK 詠唱）")
+            st.info("雲端歷史｜尚未登入。請使用魔法書的 Email 與密碼。Google API Key 只用於模型，無法登入「我的魔法迴廊」。")
 
             auth_mode = st.radio("選擇操作", ["🔓 登入", "📝 註冊新帳號"], horizontal=True)
             email = st.text_input("輸入 Email").strip()
@@ -546,26 +579,21 @@ with st.sidebar:
                             if auth_mode == "📝 註冊新帳號":
                                 res = supabase.auth.sign_up({"email": email, "password": password})
                                 if res.user and res.session:
-                                    st.session_state["user"] = res.user
-                                    st.session_state["supabase_session"] = {
-                                        "access_token": res.session.access_token,
-                                        "refresh_token": res.session.refresh_token,
-                                    }
+                                    _accept_session(res)
+                                    _reset_generation()
                                     st.success("註冊並登入成功！魔法迴廊已開啟。")
                                     st.rerun()
                                 elif res.user:
                                     st.info("📧 註冊申請已送出！請先至您的信箱點擊驗證連結，再切換至「🔓 登入」。")
                             else:
                                 res = supabase.auth.sign_in_with_password({"email": email, "password": password})
-                                if res.user:
-                                    st.session_state["user"] = res.user
-                                    if res.session:
-                                        st.session_state["supabase_session"] = {
-                                            "access_token": res.session.access_token,
-                                            "refresh_token": res.session.refresh_token,
-                                        }
+                                if res.user and res.session:
+                                    _accept_session(res)
+                                    _reset_generation()
                                     st.success("登入成功！魔法迴廊已開啟。")
                                     st.rerun()
+                                else:
+                                    st.error("登入未完成，尚未開啟雲端歷史。")
                         except Exception as e:
                             err_msg = str(e)
                             if "already registered" in err_msg.lower():
@@ -575,28 +603,32 @@ with st.sidebar:
                             elif "email not confirmed" in err_msg.lower():
                                 st.error("📧 此帳號尚未完成信箱驗證，請先至信箱點擊驗證連結！")
                             else:
-                                st.error(f"發生錯誤：{err_msg}")
+                                st.error("雲端驗證未完成。請核對原帳戶或稍後再試。")
         else:
             st.success(f"✅ 已登入法師：\n{st.session_state['user'].email}")
+            st.caption("登出會清除本頁的金鑰、草稿和結果，請先下載。")
             if st.button("🚪 登出帳號", use_container_width=True):
                 try:
                     supabase.auth.sign_out()
                 except Exception:
-                    pass
-                st.session_state.pop("user", None)
-                st.session_state.pop("supabase_session", None)
+                    st.session_state["logout_unconfirmed"] = True
+                _end_local_session()
                 st.rerun()
     else:
         st.info("🌐 **純 BYOK 訪客模式**\n\n無需註冊即可直接詠唱！提示詞結果保存在當前會話中。")
 
     st.divider()
 
+    if st.session_state.pop("logout_unconfirmed", False):
+        st.warning("已清除本頁工作階段。雲端登出未獲確認。")
     st.header("⚙️ 魔法書後端設定 (BYOK)")
-    raw_api_key = st.text_input("🔑 輸入你的魔力來源 (Google Gemini API Key)", type="password")
+    raw_api_key = st.text_input("🔑 輸入你的魔力來源 (Google Gemini API Key)", type="password", key="provider_key", on_change=_reset_generation)
     api_key = sanitize_api_key(raw_api_key)
-    st.markdown("[👉 點我前往取得免費 API Key (Google AI Studio)](https://aistudio.google.com/app/apikey)")
+    st.caption("模型金鑰｜已填入。可另查模型清單，無法據此判定費用。" if api_key
+               else "模型金鑰｜未填入。檢查 JSON、匯出及登入歷史都不需要金鑰。")
+    st.markdown("[Google AI Studio 金鑰管理](https://aistudio.google.com/app/apikey)")
 
-    if st.button("🩺 測試 API Key 與模型連線", use_container_width=True):
+    if st.button("🩺 查詢模型清單（不生成內容）", use_container_width=True):
         if not api_key:
             st.warning("請先在上方輸入 Google Gemini API Key！")
         else:
@@ -605,18 +637,20 @@ with st.sidebar:
                     diag_client = genai.Client(api_key=api_key)
                     avail_models = discover_available_models(diag_client)
                     if avail_models:
-                        st.success(f"✅ 金鑰驗證成功！共偵測到 {len(avail_models)} 個可用文字模型。")
+                        st.success(f"已讀取模型清單，共 {len(avail_models)} 個文字模型。未測試生成或帳戶登入。")
                         st.caption("推薦優先可用：" + "、".join(avail_models[:5]))
                     else:
-                        # 若 list_models 權限受限，嘗試最小化呼叫驗證 Key
-                        _, verified_model, _ = call_gemini_with_cascade(
-                            client=diag_client,
-                            primary_model_name=CASCADE_FALLBACK_CHAIN[0],
-                            prompt="ping",
-                        )
-                        st.success(f"✅ 金鑰驗證成功！（可用引擎：{verified_model}）")
-                except Exception as diag_err:
-                    st.error(format_friendly_error(diag_err))
+                        st.warning("無法確認可用模型。已停止檢查，未送出生成請求。")
+                except Exception:
+                    st.error("未能取得模型清單。未送出生成請求。")
+
+    consent = st.checkbox("我了解可能產生費用，允許本次工作階段使用模型生成",
+                          value=False, key="allow_generation", disabled=not api_key)
+    generation_enabled = bool(api_key and consent)
+    if generation_enabled:
+        st.warning("生成已啟用。點擊編譯或執行會送出內容，並可能重試或切換模型。")
+    else:
+        st.caption("費用防護｜模型生成已關閉。可直接檢查既有 JSON。")
 
     with st.expander("🦠 草履蟲指南：取得魔力來源"):
         st.markdown(
@@ -626,7 +660,7 @@ with st.sidebar:
             2. 勾選同意條款，並用 Google 帳號登入。
             3. 點擊藍色按鈕 **「Get API key」** ➡️ **「Create API key」**。
             4. 複製 `AIza...` 開頭的字串，貼回上方框框中！
-            *(系統會自動清除誤複製的空白與引號，且金鑰僅用於你的當次請求，絕不寫入全域狀態)*
+            金鑰保留在目前工作階段。請勿貼入提示詞或匯出檔。
             """
         )
 
@@ -741,7 +775,7 @@ if "compiled_result" in st.session_state and st.session_state.get("input_stamp")
     _invalidate()
     st.info("輸入已變更，舊成果已停止供應。請重新檢查或編譯。")
 
-if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
+if st.button("✨ 詠唱！一鍵編譯與優化", type="primary", disabled=not generation_enabled) and generation_enabled:
     _invalidate()
     if not api_key:
         st.error("🔑 請先在左側邊欄輸入 Google Gemini API Key（注入魔力）！")
@@ -780,8 +814,8 @@ if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
                             "prompt_data": compiled_json,
                         }
                         supabase.table("prompt_history").insert(db_payload).execute()
-                    except Exception as db_err:
-                        st.toast(f"⚠️ 雲端備份失敗 ({str(db_err)})")
+                    except Exception:
+                        st.warning("雲端備份未完成，請保留本機下載。")
 
                 st.success(f"✨ 咒語編譯完成！（實際引擎：`{used_model}`）")
                 st.balloons()
@@ -857,7 +891,7 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
 
         with tabs[5]:
             st.markdown("### 🏃 即刻驗證召喚效果")
-            if st.button("🚀 立即執行究極咒語", type="secondary"):
+            if st.button("🚀 立即執行究極咒語", type="secondary", disabled=not generation_enabled) and generation_enabled:
                 if not api_key:
                     st.error("🔑 請先在左側邊欄輸入 Google Gemini API Key！")
                 elif not result_data["markdown_export"].strip():
@@ -901,12 +935,12 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
 
     with history_tab:
         st.markdown("### 🗂️ 我的專屬魔法迴廊")
-        st.caption("雲端金庫內建 2 天自動銷毀機制。")
+        st.caption("雲端歷史只顯示帳戶的備份。檢查既有 JSON 不會新增雲端紀錄。")
 
         if not supabase_connected or supabase is None:
             st.info("ℹ️ 目前處於純 BYOK 訪客模式，歷史紀錄未連結至雲端資料庫。")
         elif "user" not in st.session_state:
-            st.info("👈 請先於左側面板註冊或登入，解鎖個人專屬歷史紀錄！")
+            st.info("目前為訪客。請在側欄「法師身份認證」使用 Email 與密碼登入。此處不使用 Google API Key。")
         else:
             if st.button("🔄 刷新迴廊"):
                 st.rerun()
@@ -914,12 +948,17 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
             try:
                 history = (
                     supabase.table("prompt_history")
-                    .select("*")
+                    .select("user_id,created_at,prompt_data")
                     .eq("user_id", st.session_state["user"].id)
                     .order("created_at", desc=True)
                     .limit(50)
                     .execute()
                 )
+                if not isinstance(history.data, list) or any(
+                    not isinstance(row, dict) or row.get("user_id") != st.session_state["user"].id
+                    for row in history.data
+                ):
+                    raise ValueError("UNVERIFIED_HISTORY")
                 if not history.data:
                     st.info("目前迴廊空空如也，快去詠唱你的第一個咒語吧！")
                 else:
@@ -934,5 +973,5 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
                         task_name = str(p_data["optimized_prompt"].get("Task") or "未命名任務")
                         with st.expander(f"🕰️ {created_time} | {task_name[:30]}...", expanded=False):
                             st.code(p_data["markdown_export"] or "無匯出資料", language="markdown")
-            except Exception as e:
-                st.error(f"讀取紀錄失敗：{str(e)}")
+            except Exception:
+                st.error("無法驗證本次雲端歷史，已停止顯示。請刷新或重新登入。")
