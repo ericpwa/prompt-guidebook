@@ -11,9 +11,9 @@ APP_VERSION = "2.0.4-DD"
 
 # 2026/12 現役穩定與滾動主力模型（已全面移除退役／封鎖之 1.5 / 2.0 / 2.5 / 3.6 / 3.7 與 4-argon）
 MODEL_RADAR = {
-    "Gemini 3.8 Flash 🥇 旗艦推薦": {
+    "Gemini 3.8 Flash ✅ 穩定推薦": {
         "model": "gemini-3.8-flash",
-        "desc": "最新主力旗艦：極速運算、複雜邏輯與指令編譯首選",
+        "desc": "穩定版 Flash：適合運算、複雜邏輯與指令編譯",
     },
     "Gemini 4 Hydrogen 🛡️ 新世代主力": {
         "model": "gemini-4-hydrogen",
@@ -21,7 +21,7 @@ MODEL_RADAR = {
     },
     "Gemini 3.5 Flash-Lite ⚡ 極速輕量": {
         "model": "gemini-3.5-flash-lite",
-        "desc": "超低延遲、高免費額度與高併發輕量編譯首選",
+        "desc": "輕量、低延遲，適合高頻率提示詞編譯",
     },
     "Gemini Flash Latest 🔄 動態最新": {
         "model": "gemini-flash-latest",
@@ -29,7 +29,7 @@ MODEL_RADAR = {
     },
     "Gemini Pro Latest 🧠 深度推理": {
         "model": "gemini-pro-latest",
-        "desc": "旗艦深度推理引擎（若免費層受限會自動無縫降級至 Flash）",
+        "desc": "深度推理端點（若不可用，依級聯順序降級至 Flash）",
     },
 }
 
@@ -255,7 +255,7 @@ def call_gemini_with_cascade(
     fallback_chain=None,
 ):
     """
-    零死角雙層備援引擎：
+    雙層備援引擎：
     1. 第一層：依序嘗試 [主選模型] + 靜態現役備援鏈（遇 404/429/503 自動降級）。
     2. 第二層：若靜態鏈全數失敗，呼叫使用者自己的 BYOK Key 動態探索可用模型並重試。
     3. 憑證無效 / 地區封鎖立即熔斷（Fail-Fast），不浪費重試時間。
@@ -471,7 +471,7 @@ def format_friendly_error(err: Exception) -> str:
     if is_invalid_key_error(err_lower):
         return "🔑 Google Gemini API Key 無效或已停用，請檢查左側輸入的 Key（開頭應為 AIza...，且勿包含多餘字元）！"
     if any(k in err_lower for k in ("429", "quota", "resource_exhausted", "rate limit")):
-        return "🛑 你的 Google API Key 免費額度或每分鐘呼叫次數已達上限（429），系統已嘗試多引擎備援仍受限，請稍候 1 分鐘再試或更換 Key！"
+        return "🛑 你的 Google API Key 配額或每分鐘呼叫次數已達上限（429），系統已嘗試多引擎備援仍受限，請稍候 1 分鐘再試或更換 Key！"
     if "empty_or_blocked_response" in err_lower or "safety" in err_lower:
         return "🛡️ 回應內容被模型安全機制攔截或輸出為空，請微調原始指令措辭後重試。"
     if "json" in err_lower:
@@ -514,7 +514,7 @@ except Exception:
 # 2. 頁面標題與說明
 # ==========================================
 st.title("✨ 咒語魔法書 2.0 Prompt Guidebook")
-st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援全球 Google AI Studio BYOK (Bring Your Own Key) 零死角容錯")
+st.caption(f"🚀 正式對外發布版（v{APP_VERSION}）｜ 支援 Google AI Studio BYOK｜現役模型級聯與動態探索")
 st.markdown("將模糊的自然語言，一鍵轉譯為高精準度、無雜訊、具備結構化防呆機制的 AI 頂級指令提示詞。")
 
 # ==========================================
@@ -589,7 +589,7 @@ with st.sidebar:
     st.header("⚙️ 魔法書後端設定 (BYOK)")
     raw_api_key = st.text_input("🔑 輸入你的魔力來源 (Google Gemini API Key)", type="password")
     api_key = sanitize_api_key(raw_api_key)
-    st.markdown("[👉 點我前往取得免費 API Key (Google AI Studio)](https://aistudio.google.com/app/apikey)")
+    st.markdown("[👉 點我前往取得 API Key (Google AI Studio)](https://aistudio.google.com/app/apikey)")
 
     if st.button("🩺 測試 API Key 與模型連線", use_container_width=True):
         if not api_key:
@@ -711,7 +711,7 @@ visual_choice = st.radio(
 )
 
 # ==========================================
-# 6. 編譯引擎執行邏輯（隔離 Client + 零死角容錯）
+# 6. 編譯引擎執行邏輯（隔離 Client + 多層容錯）
 # ==========================================
 if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
     if not api_key:
