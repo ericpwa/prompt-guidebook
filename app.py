@@ -328,29 +328,33 @@ def call_gemini_with_cascade(
     raise last_err
 
 
+def _unique_fields(pairs):
+    out = {}
+    for key, value in pairs:
+        if not key.strip() or key.strip() in out or "\n" in key or "\r" in key:
+            raise ValueError("JSON_FORMAT_ERROR")
+        out[key.strip()] = value
+    return out
+
+
+def _invalid_number(value):
+    raise ValueError("JSON_FORMAT_ERROR")
+
+
 def clean_and_parse_json(raw_text: str) -> dict:
     """穩健型 JSON 解析器：自動剝離 Markdown 標籤、處理控制字元與尾隨逗號。"""
     text = (raw_text or "").strip()
-    fence_match = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
+    fence_match = re.fullmatch(r"```(?:json)?\s*(\{.*\})\s*```", text, flags=re.DOTALL | re.IGNORECASE)
     if fence_match:
         text = fence_match.group(1).strip()
 
-    start_idx, end_idx = text.find("{"), text.rfind("}")
-    if start_idx != -1 and end_idx != -1 and end_idx > start_idx:
-        clean_json_str = text[start_idx : end_idx + 1]
-    else:
-        raise ValueError("JSON_FORMAT_ERROR")
-
-    for candidate in (
-        clean_json_str,
-        re.sub(r",\s*([}\]])", r"\1", clean_json_str),
-    ):
-        try:
-            parsed = json.loads(candidate, strict=False)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            continue
+    try:
+        parsed = json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_invalid_number)
+        if isinstance(parsed, dict):
+            json.dumps(parsed, allow_nan=False)
+            return parsed
+    except (ValueError, RecursionError):
+        pass
     raise ValueError("JSON_FORMAT_ERROR")
 
 
@@ -371,19 +375,15 @@ def parse_score(raw_score, default: int = 60) -> int:
 
 
 def format_prompt_field_value(value) -> str:
-    """將結構化拆解的單一欄位值正規化為可直接複製貼上的純文字/Markdown。"""
+    """完整複製、單項複製和 Markdown 的唯一正規化函式。"""
     if value is None:
         return ""
     if isinstance(value, list):
-        items = [str(item).strip() for item in value if item is not None and str(item).strip() and str(item).strip().lower() != "null"]
-        return "\n".join(f"- {item}" for item in items)
+        return "\n".join("- " + item.replace("\n", "\n  ")
+                         for val in value if (item := format_prompt_field_value(val)))
     if isinstance(value, dict):
-        items = [
-            f"- **{k}**: {v}"
-            for k, v in value.items()
-            if v is not None and str(v).strip() and str(v).strip().lower() != "null"
-        ]
-        return "\n".join(items)
+        return "\n".join("- **" + str(key) + "**: " + item.replace("\n", "\n  ")
+                         for key, val in value.items() if (item := format_prompt_field_value(val)))
     text = str(value).strip()
     return "" if text.lower() == "null" else text
 
@@ -401,22 +401,12 @@ def format_structured_prompt_text(opt_data: dict) -> str:
 
 
 def synthesize_markdown_from_prompt(opt_data: dict) -> str:
-    """當模型漏填 markdown_export 時，自動從結構化欄位合成完整可用 Markdown。"""
-    lines = []
-    for key, value in opt_data.items():
-        if not value or str(value).strip().lower() == "null":
-            continue
-        lines.append(f"## {key}")
-        if isinstance(value, list):
-            for item in value:
-                lines.append(f"- {item}")
-        elif isinstance(value, dict):
-            for k, v in value.items():
-                lines.append(f"- **{k}**: {v}")
-        else:
-            lines.append(str(value))
-        lines.append("")
-    return "\n".join(lines).strip()
+    """Markdown 必須從同一份結構化內容合成，不信任模型額外輸出。"""
+    if not isinstance(opt_data, dict):
+        return ""
+    return "\n\n".join(f"## {key}\n{text}"
+                       for key, value in opt_data.items()
+                       if (text := format_prompt_field_value(value))).strip()
 
 
 def normalize_compiled_result(data: dict) -> dict:
@@ -449,9 +439,7 @@ def normalize_compiled_result(data: dict) -> dict:
     }
 
     summary = str(data.get("summary") or "")
-    markdown_export = data.get("markdown_export")
-    if not isinstance(markdown_export, str) or not markdown_export.strip():
-        markdown_export = synthesize_markdown_from_prompt(opt_prompt)
+    markdown_export = synthesize_markdown_from_prompt(opt_prompt)
 
     return {
         "optimized_prompt": opt_prompt,
@@ -460,6 +448,23 @@ def normalize_compiled_result(data: dict) -> dict:
         "summary": summary,
         "markdown_export": markdown_export,
     }
+
+
+def checked_prompt(data):
+    """G1 check the source, G2 rebuild both views, G3 recheck a serialized copy."""
+    if not isinstance(data, dict) or not isinstance(data.get("optimized_prompt"), dict):
+        raise ValueError("JSON_FORMAT_ERROR")
+    clean = normalize_compiled_result(data)
+    content = clean["optimized_prompt"]
+    text = format_structured_prompt_text(content)
+    if not text:
+        raise ValueError("JSON_FORMAT_ERROR")
+    cloned = json.loads(json.dumps(clean, ensure_ascii=False, allow_nan=False))
+    sections = [(k, format_prompt_field_value(v)) for k, v in cloned["optimized_prompt"].items()]
+    expected = "\n\n".join(f"## {k}\n{v}" for k, v in sections if v)
+    if expected != clean["markdown_export"] or text != format_structured_prompt_text(cloned["optimized_prompt"]):
+        raise ValueError("JSON_FORMAT_ERROR")
+    return cloned
 
 
 def format_friendly_error(err: Exception) -> str:
@@ -713,7 +718,31 @@ visual_choice = st.radio(
 # ==========================================
 # 6. 編譯引擎執行邏輯（隔離 Client + 零死角容錯）
 # ==========================================
+def _invalidate():
+    for key in ("compiled_result", "compiled_engine", "execution_result", "execution_engine", "input_stamp"):
+        st.session_state.pop(key, None)
+
+
+with st.expander("三道審查｜檢查既有 JSON，無須呼叫模型"):
+    offline_json = st.text_area("貼上含 optimized_prompt 的完整 JSON", key="review_json")
+    if st.button("檢查並重建 Markdown"):
+        _invalidate()
+        try:
+            tested = checked_prompt(clean_and_parse_json(offline_json))
+        except (ValueError, RecursionError, TypeError):
+            st.error("已攔截。請檢查重複欄位、空白內容及 JSON 格式。")
+        else:
+            st.session_state["compiled_result"] = tested
+            st.session_state["compiled_engine"] = "既有 JSON 校驗"
+            st.session_state["input_stamp"] = (original_prompt, visual_choice, actual_model_name, offline_json)
+
+stamp = (original_prompt, visual_choice, actual_model_name, offline_json)
+if "compiled_result" in st.session_state and st.session_state.get("input_stamp") != stamp:
+    _invalidate()
+    st.info("輸入已變更，舊成果已停止供應。請重新檢查或編譯。")
+
 if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
+    _invalidate()
     if not api_key:
         st.error("🔑 請先在左側邊欄輸入 Google Gemini API Key（注入魔力）！")
     elif not original_prompt.strip():
@@ -738,7 +767,8 @@ if st.button("✨ 詠唱！一鍵編譯與優化", type="primary"):
                 if fell_back:
                     st.toast(f"🪄 原選定引擎暫時不可用，已自動安全切換至 {used_model} 完成詠唱！", icon="🛡️")
 
-                compiled_json = normalize_compiled_result(clean_and_parse_json(raw_text))
+                compiled_json = checked_prompt(clean_and_parse_json(raw_text))
+                st.session_state["input_stamp"] = stamp
                 st.session_state["compiled_result"] = compiled_json
                 st.session_state["compiled_engine"] = used_model
 
@@ -766,7 +796,13 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
         tabs = st.tabs(
             ["✨ 究極咒語", "🧪 惡魔低語", "📊 戰鬥力分數卡", "📝 施法日誌", "📦 無腦打包", "🚀 真實召喚", "🗂️ 我的魔法迴廊"]
         )
-        result_data = normalize_compiled_result(st.session_state["compiled_result"])
+        try:
+            result_data = checked_prompt(st.session_state["compiled_result"])
+        except (ValueError, TypeError, RecursionError):
+            _invalidate()
+            st.error("目前版本未通過重測，已攔截複製、匯出及執行。")
+            st.stop()
+        st.caption("G1 來源結構 ✓　G2 同源重建 ✓　G3 匯出一致 ✓　內容仍須人工確認")
         compiled_engine = st.session_state.get("compiled_engine", actual_model_name)
 
         with tabs[0]:
@@ -826,7 +862,8 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
                 else:
                     with st.spinner("AI 正在召喚，請稍候..."):
                         try:
-                            final_prompt = result_data["markdown_export"]
+                            st.session_state.pop("execution_result", None)
+                            final_prompt = checked_prompt(result_data)["markdown_export"]
                             execute_prompt = (
                                 final_prompt
                                 + "\n\n【防呆】：直接輸出 Markdown 與 ```mermaid 程式碼，絕對不要包裝在 JSON 裡！"
@@ -842,6 +879,8 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
                                     f"🪄 原選定引擎暫時不可用，召喚已自動安全切換至 {used_exec_model} 執行！",
                                     icon="🛡️",
                                 )
+                            if not isinstance(exec_text, str) or not exec_text.strip():
+                                raise ValueError("EMPTY_RESPONSE")
                             st.session_state["execution_result"] = exec_text
                             st.session_state["execution_engine"] = used_exec_model
                         except Exception as ex:
@@ -884,7 +923,11 @@ if "compiled_result" in st.session_state or ("user" in st.session_state):
                     for record in history.data:
                         created_raw = str(record.get("created_at") or "")
                         created_time = created_raw[:16].replace("T", " ") if created_raw else "未知時間"
-                        p_data = normalize_compiled_result(record.get("prompt_data") or {})
+                        try:
+                            p_data = checked_prompt(record.get("prompt_data") or {})
+                        except (ValueError, TypeError, RecursionError):
+                            st.warning("本筆歷史紀錄缺少有效結構，已略過。")
+                            continue
                         task_name = str(p_data["optimized_prompt"].get("Task") or "未命名任務")
                         with st.expander(f"🕰️ {created_time} | {task_name[:30]}...", expanded=False):
                             st.code(p_data["markdown_export"] or "無匯出資料", language="markdown")
